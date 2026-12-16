@@ -1118,6 +1118,17 @@ def _same_entity(got: Any, returned: Any) -> bool:
     return bool(m) and values_match(m.group(2), returned)
 
 
+def _flat_values(vals: Sequence[Any]) -> List[Any]:
+    """The scalar elements of argument values, descending into lists and tuples."""
+    out: List[Any] = []
+    for v in vals:
+        if isinstance(v, (list, tuple)):
+            out.extend(_flat_values(list(v)))
+        else:
+            out.append(v)
+    return out
+
+
 def arg_is_output_value(consumers: Sequence[str], arg: str,
                         producers: Sequence[str], A: dict,
                         extract: Optional[dict] = None):
@@ -1142,7 +1153,12 @@ def arg_is_output_value(consumers: Sequence[str], arg: str,
                 return {"passed": False,
                         "note": (f"{c.name}(#{c.position+1}) set {arg} although "
                                  f"{prods[:2]} returned nothing to take it from.")}
-            for got in _arg_at(c, arg):
+            # A list-valued argument (`item_ids=['a', 'b']`) is a SET of identifiers, each of which must have been read.
+            # `_arg_at` hands an unmarked list back as ONE value, which equals no returned id, so every multi-item call was
+            # reported as "composed, not read" even when each id sat in the previous result (tau retail, 19 of 23 correct
+            # episodes that failed this predicate on stored baseline traces). Elements are tested one by one; identity is
+            # unchanged for each of them.
+            for got in _flat_values(_arg_at(c, arg)):
                 if any(_same_entity(got, v) for v in avail):
                     continue
                 # THE PRODUCER LIST IS OUR GUESS; THE QUESTION IS READ-OR-INVENTED.
