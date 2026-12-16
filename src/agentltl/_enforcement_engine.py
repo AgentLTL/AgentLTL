@@ -171,6 +171,15 @@ class ConstraintEnforcer:
         self._block_and_warn_overrides: List[Dict[str, Any]] = []
         self._last_blocked_call: Optional[Dict[str, Any]] = None
         self._current_generation: int = 0
+        # Constraints the model has OVERRIDDEN (by the verbatim repeat). An override
+        # is a decision about the CONSTRAINT, not about one call: once the agent has
+        # insisted, refusing its next call for the very same constraint is re-asking
+        # a question it already answered, and costs a model turn each time. Only
+        # BLOCK_AND_WARN constraints can enter this set -- it is the one mode with an
+        # override. The constraint is still compiled, surfaced and SCORED; it just
+        # stops intercepting.
+        self._overridden_constraints: set = set()
+        self._override_dismissed_skips: int = 0
         # ── PERSISTENT_BLOCK state ──
         # Like BLOCK_AND_WARN but with no override: the call is blocked every time.
         self._persistent_block_counts: Dict[str, int] = {}
@@ -232,6 +241,10 @@ class ConstraintEnforcer:
                 and self._last_blocked_call["set_in_generation"] < self._current_generation
             ):
                 name = self._last_blocked_call["constraint_name"]
+                # The warning named every constraint it listed, so insisting
+                # overrides all of them, not only the one that decided the block.
+                self._overridden_constraints.update(
+                    self._last_blocked_call.get("constraint_names") or [name])
                 self._block_and_warn_overrides.append({
                     "step": step_number,
                     "tool_name": tool_name,
@@ -344,6 +357,8 @@ class ConstraintEnforcer:
             "block_and_warn_counts": dict(self._block_and_warn_counts),
             "block_and_warn_overrides": list(self._block_and_warn_overrides),
             "block_and_warn_override_count": len(self._block_and_warn_overrides),
+            "overridden_constraints": sorted(self._overridden_constraints),
+            "override_dismissed_skips": self._override_dismissed_skips,
             "persistent_block_counts": dict(self._persistent_block_counts),
         }
 
@@ -475,6 +490,15 @@ class ConstraintEnforcer:
         self._constraint_checks += len(self._constraints)
 
         for constraint in self._constraints:
+            # An overridden BLOCK_AND_WARN constraint stays overridden for the rest
+            # of the episode: the agent was warned, insisted, and the call ran.
+            if (
+                constraint.name in self._overridden_constraints
+                and self._severities.get(constraint.name, self._default_severity)
+                == ConstraintSeverity.BLOCK_AND_WARN
+            ):
+                self._override_dismissed_skips += 1
+                continue
             result = verify_trace(metrics, [constraint], partial_trace=True)
             if result.get("compliance_label") not in ("FULL", "N/A"):
                 # MARGINAL CAUSATION. Refuse a call only for what IT newly breaks.
@@ -658,6 +682,7 @@ class ConstraintEnforcer:
             "tool_name": tool_name,
             "tool_args_canonical": self._canonical_args(tool_args),
             "constraint_name": name,
+            "constraint_names": [name] + [o.constraint_name for o in (extra or [])],
             "step_number": step_number,
             "set_in_generation": self._current_generation,
         }
