@@ -1048,7 +1048,26 @@ def _output_values(trace, producers: Optional[Sequence[str]],
         for v in vals:
             if v is not None and not any(values_match(v, o) for o in out):
                 out.append(v)
+        # OPT-IN (extract={"tokens": True}): a free-TEXT result is a document, not a
+        # bare value, so a value sitting in a sentence -- "IBAN: UK123..." in a file,
+        # an address on a web page, a YAML dump -- was never a "returned value" and
+        # identity reported it as composed. Tokens give identity at word granularity:
+        # still far stricter than substring (a truncated id is not a token of the
+        # real one), but it can see a value the producer plainly returned. Off unless
+        # the spec asks, so every existing corpus behaves identically.
+        if extract and extract.get("tokens"):
+            seen = {str(o) for o in out}
+            for v in vals:
+                if isinstance(v, str) and (len(v) > 40 or re.search(r"\s", v)):
+                    for tok in _TEXT_SPLIT.split(v):
+                        tok = tok.strip(".,;:!?")
+                        if tok and tok not in seen:
+                            seen.add(tok)
+                            out.append(tok)
     return out if seen_result else None
+
+
+_TEXT_SPLIT = re.compile(r"[\s,;:()\[\]{}<>\"'=|]+")
 
 
 def _as_structured(res: Any) -> Any:
